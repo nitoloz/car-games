@@ -1,11 +1,15 @@
-import { svg, ART } from '../art.js';
+import { svg } from '../art.js';
 
 const CARS = ['car', 'fire', 'bus', 'police', 'tractor', 'ambulance', 'dump', 'excavator', 'train', 'lunokhod'];
+// Порядок мойки каждого пятна: мыло → губка → вода. Стойкая грязь проходит круг несколько раз.
 const TOOLS = [
-  { id: 'sponge', e: '🧽', name: 'Губка' },
   { id: 'soap', e: '🧼', name: 'Мыло' },
+  { id: 'sponge', e: '🧽', name: 'Губка' },
   { id: 'water', e: '💧', name: 'Вода' },
 ];
+const HINTS = ['Намыль грязь мылом!', 'Теперь потри губкой!', 'Смой водой!'];
+const MUD = ['#a1887f', '#6d4c41', '#3e2723']; // сила грязи 1, 2, 3
+const FOAM_DIRTY = [176, 150, 130];
 
 export default {
   id: 'carwash',
@@ -16,8 +20,8 @@ export default {
 
   start(el, api) {
     let idx = api.store.get('carwash.i', 0) % CARS.length;
-    let tool = 'sponge';
-    let busy = false;
+    let tool = 'soap';
+    let busy = true;
     el.innerHTML = `
       <div class="cw-wall"></div><div class="cw-arch"></div>
       <div class="cw-stage"><div class="cw-car"></div><div class="cursor"></div></div>
@@ -25,13 +29,13 @@ export default {
     const stage = el.querySelector('.cw-stage');
     const carEl = el.querySelector('.cw-car');
     const cursor = el.querySelector('.cursor');
-    let dirt, foam, dc, fc, sil, k = 1, initialDirt = 1, carPixels = 1, hinted = false;
+    const toolBtns = [...el.querySelectorAll('.tool')];
+    let cv, ctx, sil, k = 1, spots = [], hintStage = -1, dirty = false, raf = 0;
 
-    el.querySelectorAll('.tool').forEach(b => b.addEventListener('click', () => {
+    toolBtns.forEach(b => b.addEventListener('click', () => {
       tool = b.dataset.t;
-      el.querySelectorAll('.tool').forEach(x => x.classList.toggle('on', x === b));
+      toolBtns.forEach(x => x.classList.toggle('on', x === b));
       api.sfx.tap();
-      api.say(TOOLS.find(t => t.id === tool).name);
     }));
 
     function layout() {
@@ -45,107 +49,128 @@ export default {
     function loadCar(first) {
       const id = CARS[idx];
       const { w, h } = layout();
-      carEl.innerHTML = svg(id, 'color', null, { noBg: true }) + '<canvas class="dirt"></canvas><canvas class="foam"></canvas>';
-      dirt = carEl.querySelector('.dirt'); foam = carEl.querySelector('.foam');
-      const dpr = Math.min(devicePixelRatio || 1, 2);
-      k = dpr;
-      [dirt, foam].forEach(c => { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); });
-      dc = dirt.getContext('2d'); fc = foam.getContext('2d');
+      carEl.innerHTML = svg(id, 'color', null, { noBg: true }) + '<canvas></canvas>';
+      cv = carEl.querySelector('canvas');
+      k = Math.min(devicePixelRatio || 1, 2);
+      cv.width = Math.round(w * k); cv.height = Math.round(h * k);
+      ctx = cv.getContext('2d');
+      spots = []; hintStage = -1;
       const img = new Image();
       img.onload = () => {
         sil = document.createElement('canvas');
-        sil.width = dirt.width; sil.height = dirt.height;
-        sil.getContext('2d').drawImage(img, 0, 0, sil.width, sil.height);
-        paintDirt();
+        sil.width = cv.width; sil.height = cv.height;
+        const sc = sil.getContext('2d');
+        sc.drawImage(img, 0, 0, sil.width, sil.height);
+        makeSpots(sc.getImageData(0, 0, sil.width, sil.height).data);
+        draw();
         busy = false;
+        updateHint(first);
       };
       img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg(id, 'sil', null, { noBg: true }));
-      api.say(first ? 'Помой машину! Выбирай губку, мыло или воду.' : ART[id].name + '! Помой меня!');
     }
 
-    function paintDirt() {
-      const W = dirt.width, H = dirt.height;
-      dc.clearRect(0, 0, W, H);
-      const cols = ['#795548', '#6d4c41', '#8d6e63', '#5d4037'];
-      for (let i = 0; i < 15; i++) {
-        const x = W * (0.1 + Math.random() * 0.8), y = H * (0.15 + Math.random() * 0.7);
-        const r = W * (0.035 + Math.random() * 0.05);
-        dc.fillStyle = cols[i % cols.length];
-        dc.globalAlpha = 0.92;
-        for (let j = 0; j < 5; j++) {
-          dc.beginPath();
-          dc.arc(x + (Math.random() - 0.5) * r, y + (Math.random() - 0.5) * r, r * (0.5 + Math.random() * 0.5), 0, Math.PI * 2);
-          dc.fill();
+    // Пятна грязи: только на самой машине, не слишком близко друг к другу.
+    function makeSpots(alpha) {
+      const W = cv.width, H = cv.height;
+      const inside = (x, y) => x >= 0 && y >= 0 && x < W && y < H && alpha[(Math.floor(y) * W + Math.floor(x)) * 4 + 3] > 100;
+      const want = 7 + Math.floor(Math.random() * 3);
+      for (let tries = 0; spots.length < want && tries < 4000; tries++) {
+        const r = W * (0.055 + Math.random() * 0.03);
+        const x = W * (0.08 + Math.random() * 0.84), y = H * (0.1 + Math.random() * 0.8);
+        if (!inside(x, y) || !inside(x - r * 0.6, y) || !inside(x + r * 0.6, y)) continue;
+        if (spots.some(s => Math.hypot(s.x - x, s.y - y) < (s.r + r) * 0.95)) continue;
+        const roll = Math.random();
+        const strength = roll < 0.5 ? 1 : roll < 0.85 ? 2 : 3;
+        spots.push({
+          x, y, r, strength, stage: 0, p: 0,
+          blobs: Array.from({ length: 6 }, () => ({ dx: (Math.random() - 0.5) * r, dy: (Math.random() - 0.5) * r * 0.8, r: r * (0.45 + Math.random() * 0.4) })),
+          bubbles: Array.from({ length: 9 }, () => ({ dx: (Math.random() - 0.5) * r * 1.5, dy: (Math.random() - 0.5) * r * 1.2, r: r * (0.22 + Math.random() * 0.2) })),
+        });
+      }
+    }
+
+    function draw() {
+      dirty = false;
+      ctx.clearRect(0, 0, cv.width, cv.height);
+      for (const s of spots) {
+        // stage 0: грязь, пена появляется; 1: пена, губка делает её грязной; 2: вода смывает.
+        const fade = s.stage === 2 ? 1 - s.p : 1;
+        let mudA = 0.95 * fade;
+        if (s.stage === 1) mudA *= 1 - 0.45 * s.p;
+        if (s.stage === 2) mudA *= 0.55;
+        ctx.globalAlpha = mudA;
+        ctx.fillStyle = MUD[s.strength - 1];
+        for (const b of s.blobs) { ctx.beginPath(); ctx.arc(s.x + b.dx, s.y + b.dy, b.r, 0, Math.PI * 2); ctx.fill(); }
+        const shown = s.stage === 0 ? Math.floor(s.p * s.bubbles.length) : s.bubbles.length;
+        if (shown) {
+          const t = s.stage === 0 ? 0 : s.stage === 1 ? s.p : 1;
+          const c = FOAM_DIRTY.map(v => Math.round(255 - (255 - v) * t));
+          ctx.globalAlpha = 0.95 * fade;
+          ctx.fillStyle = `rgb(${c})`;
+          ctx.strokeStyle = t > 0.5 ? '#bcaaa4' : '#b3e5fc';
+          ctx.lineWidth = 2 * k;
+          for (const b of s.bubbles.slice(0, shown)) { ctx.beginPath(); ctx.arc(s.x + b.dx, s.y + b.dy, b.r, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); }
         }
       }
-      for (let i = 0; i < 70; i++) {
-        dc.beginPath();
-        dc.arc(Math.random() * W, Math.random() * H, W * (0.004 + Math.random() * 0.01), 0, Math.PI * 2);
-        dc.fill();
-      }
-      dc.globalAlpha = 1;
-      dc.globalCompositeOperation = 'destination-in';
-      dc.drawImage(sil, 0, 0);
-      dc.globalCompositeOperation = 'source-over';
-      initialDirt = Math.max(1, count(dc));
-      carPixels = Math.max(1, count(sil.getContext('2d')));
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = 'destination-in';
+      ctx.drawImage(sil, 0, 0);
+      ctx.globalCompositeOperation = 'source-over';
     }
+    const redraw = () => { if (!dirty) { dirty = true; raf = requestAnimationFrame(draw); } };
 
-    function count(ctx) {
-      const d = ctx.getImageData(0, 0, dirt.width, dirt.height).data;
-      let n = 0;
-      for (let i = 3; i < d.length; i += 4 * 7) if (d[i] > 40) n++;
-      return n;
+    // Подсказка: какой инструмент нужен сейчас (по самому «раннему» пятну).
+    function updateHint(first) {
+      if (!spots.length) return;
+      const need = Math.min(...spots.map(s => s.stage));
+      toolBtns.forEach((b, i) => b.classList.toggle('hint', i === need));
+      if (need !== hintStage) {
+        const again = hintStage === 2 && need === 0;
+        hintStage = need;
+        api.say(first ? 'Помой машину! Сначала намыль грязь мылом.' : again ? 'Грязь ещё осталась! Снова мыло!' : HINTS[need]);
+      }
     }
 
     // ——— Касания ———
-    let down = false, last = null, foamDirty = false, lastSfx = 0, lastFx = 0, lastCheck = 0;
-    const R = () => dirt.width * 0.085;
+    let down = false, last = null, lastFx = 0;
+    const R = () => cv.width * 0.06;
+    const order = { soap: 0, sponge: 1, water: 2 };
 
     function local(e) {
       const r = carEl.getBoundingClientRect();
       return { x: (e.clientX - r.left) * k, y: (e.clientY - r.top) * k, cx: e.clientX, cy: e.clientY };
     }
 
-    function erase(ctx, x, y, r) {
-      ctx.globalCompositeOperation = 'destination-out';
-      ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
-      ctx.globalCompositeOperation = 'source-over';
-    }
-
-    function addFoam(x, y, r) {
-      for (let i = 0; i < 6; i++) {
-        const bx = x + (Math.random() - 0.5) * r * 1.4, by = y + (Math.random() - 0.5) * r * 1.4, br = r * (0.18 + Math.random() * 0.25);
-        fc.beginPath(); fc.arc(bx, by, br, 0, Math.PI * 2);
-        fc.fillStyle = 'rgba(255,255,255,.95)'; fc.fill();
-        fc.lineWidth = 2 * k; fc.strokeStyle = '#b3e5fc'; fc.stroke();
+    function apply(p, amount) {
+      const t = order[tool];
+      let changed = false, cleared = false;
+      for (const s of spots) {
+        if (s.stage !== t || Math.hypot(s.x - p.x, s.y - p.y) > s.r * 1.2 + R() * 0.5) continue;
+        s.p += amount;
+        changed = true;
+        if (s.p >= 1) {
+          s.p = 0;
+          if (s.stage < 2) s.stage++;
+          else {
+            s.strength--;
+            s.stage = 0;
+            if (s.strength <= 0) { s.gone = true; cleared = true; }
+          }
+        }
       }
-      foamDirty = true;
-    }
-
-    function maskFoam() {
-      if (!foamDirty || !sil) return;
-      fc.globalCompositeOperation = 'destination-in';
-      fc.drawImage(sil, 0, 0);
-      fc.globalCompositeOperation = 'source-over';
-      foamDirty = false;
-    }
-
-    function apply(p) {
-      const r = R();
+      if (cleared) {
+        const r = carEl.getBoundingClientRect();
+        spots.filter(s => s.gone).forEach(s => api.sparkle(r.left + s.x / k, r.top + s.y / k, 5));
+        spots = spots.filter(s => !s.gone);
+      }
       const now = performance.now();
-      if (tool === 'sponge') {
-        erase(dc, p.x, p.y, r);
-        if (now - lastSfx > 110) { api.sfx.scrub(); lastSfx = now; }
-      } else if (tool === 'water') {
-        erase(dc, p.x, p.y, r * 1.1); erase(fc, p.x, p.y, r * 1.2);
-        if (now - lastSfx > 250) { api.sfx.splash(); lastSfx = now; }
-        if (now - lastFx > 60) { fx('drop', p.cx, p.cy, 3); lastFx = now; }
-      } else {
-        addFoam(p.x, p.y, r);
-        if (now - lastSfx > 90) { api.sfx.bubble(); lastSfx = now; }
-        if (now - lastFx > 120) { fx('bub', p.cx, p.cy, 2); lastFx = now; }
+      if (now - lastFx > 70) {
+        lastFx = now;
+        if (tool === 'water') fx('drop', p.cx, p.cy, 3);
+        else if (tool === 'soap') fx('bub', p.cx, p.cy, 2);
       }
+      if (changed) { redraw(); updateHint(false); }
+      if (!spots.length) finish();
     }
 
     function fx(cls, x, y, n) {
@@ -153,8 +178,7 @@ export default {
       for (let i = 0; i < n; i++) {
         const d = document.createElement('div');
         d.className = cls;
-        const s = cls === 'bub' ? 14 + Math.random() * 22 : 0;
-        if (s) { d.style.width = d.style.height = s + 'px'; }
+        if (cls === 'bub') { const s = 14 + Math.random() * 22; d.style.width = d.style.height = s + 'px'; }
         d.style.left = (x - sr.left + (Math.random() - 0.5) * 60) + 'px';
         d.style.top = (y - sr.top + (Math.random() - 0.5) * 40) + 'px';
         d.style.setProperty('--dx', (Math.random() - 0.5) * 60 + 'px');
@@ -174,40 +198,29 @@ export default {
       if (busy || !sil) return;
       down = true; stage.setPointerCapture(e.pointerId);
       cursor.style.display = 'block'; moveCursor(e);
-      last = local(e); apply(last);
+      last = local(e);
+      apply(last, 0.3); // тап засчитывается сильнее, чтобы хватало 3–4 тапов
     });
     stage.addEventListener('pointermove', e => {
       if (!down || busy) return;
       moveCursor(e);
       const p = local(e);
       const dist = Math.hypot(p.x - last.x, p.y - last.y), step = R() * 0.5;
-      const n = Math.max(1, Math.ceil(dist / step));
-      for (let i = 1; i <= n; i++) {
-        apply({ x: last.x + (p.x - last.x) * i / n, y: last.y + (p.y - last.y) * i / n, cx: p.cx, cy: p.cy });
+      const n = Math.min(12, Math.floor(dist / step));
+      for (let i = 1; i <= n && !busy; i++) {
+        apply({ x: last.x + (p.x - last.x) * i / n, y: last.y + (p.y - last.y) * i / n, cx: p.cx, cy: p.cy }, 0.07);
       }
-      last = p;
-      if (performance.now() - lastCheck > 400) { lastCheck = performance.now(); maskFoam(); check(false); }
+      if (n) last = p;
     });
-    const up = () => {
-      if (!down) return;
-      down = false; cursor.style.display = 'none';
-      maskFoam(); check(true);
-    };
+    const up = () => { down = false; cursor.style.display = 'none'; };
     stage.addEventListener('pointerup', up);
     stage.addEventListener('pointercancel', up);
 
-    function check(final) {
-      if (busy || !sil) return;
-      const d = count(dc) / initialDirt;
-      const f = count(fc) / carPixels;
-      if (d < 0.035 && f < 0.012) return finish();
-      if (final && d < 0.035 && !hinted) { hinted = true; api.say('Теперь смой пену водой!'); }
-    }
-
     function finish() {
+      if (busy) return;
       busy = true;
-      dc.clearRect(0, 0, dirt.width, dirt.height);
-      fc.clearRect(0, 0, foam.width, foam.height);
+      toolBtns.forEach(b => b.classList.remove('hint'));
+      ctx.clearRect(0, 0, cv.width, cv.height);
       const r = carEl.getBoundingClientRect();
       for (let i = 0; i < 4; i++) setTimeout(() => api.sparkle(r.left + Math.random() * r.width, r.top + Math.random() * r.height * 0.8, 6), i * 180);
       api.sfx.ding();
@@ -222,11 +235,9 @@ export default {
           const next = () => {
             idx = (idx + 1) % CARS.length;
             api.store.set('carwash.i', idx);
-            hinted = false;
             carEl.className = 'cw-car';
             carEl.style.transform = `translateX(${-innerWidth}px)`;
             loadCar(false);
-            busy = true;
             requestAnimationFrame(() => requestAnimationFrame(() => {
               carEl.className = 'cw-car arrive';
               carEl.style.transform = 'translateX(0)';
@@ -238,10 +249,9 @@ export default {
       }, 1400);
     }
 
-    const onResize = () => { if (!busy) loadCar(false); };
+    const onResize = () => { if (!busy) { busy = true; loadCar(false); } };
     addEventListener('resize', onResize);
-    busy = true;
     loadCar(true);
-    return () => removeEventListener('resize', onResize);
+    return () => { removeEventListener('resize', onResize); cancelAnimationFrame(raf); };
   },
 };

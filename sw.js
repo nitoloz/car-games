@@ -1,6 +1,6 @@
 // Офлайн-режим. Есть интернет — берём свежие файлы и обновляем кэш.
 // Нет интернета (или он медленный, дольше 3 секунд) — отдаём из кэша.
-const VERSION = 'v2';
+const VERSION = 'v3';
 const FILES = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'js/app.js', 'js/sound.js', 'js/art.js',
