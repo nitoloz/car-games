@@ -1,5 +1,6 @@
 import { sfx, say, unlock, configure } from './sound.js';
 import { mascot } from './art.js';
+import { listPages, addPage, deletePage } from './pages.js';
 import carwash from './games/carwash.js';
 import coloring from './games/coloring.js';
 import maze from './games/maze.js';
@@ -182,6 +183,11 @@ function openParent() {
         <label class="pp-btn">Добавить фото<input id="pp-file" type="file" accept="image/*" multiple hidden></label>
         <p class="pp-msg" role="status"></p>
       </div>
+      <div class="row">Раскраски из файлов (хранятся только на этом iPad)
+        <div class="pp-photos pp-pages"></div>
+        <label class="pp-btn">Добавить раскраски<input id="pp-pages" type="file" accept="image/*" multiple hidden></label>
+        <p class="pp-msg pp-pmsg" role="status"></p>
+      </div>
       <div class="row"><button class="pp-btn danger" id="pp-reset">Сбросить прогресс игр</button></div>
       <p class="pp-hint">Совет: включите «Гид-доступ» (Настройки → Универсальный доступ), чтобы ребёнок не выходил из приложения.</p>
       <button class="pp-btn primary" id="pp-close">Готово</button>
@@ -214,6 +220,27 @@ function openParent() {
     msg.textContent = store.set('photos', ph) ? `Фото: ${ph.length}` : 'Не хватило места, попробуйте меньше фото';
     e.target.value = '';
     drawPhotos();
+  });
+
+  const pmsg = ov.querySelector('.pp-pmsg');
+  const drawPages = async () => {
+    const pages = await listPages();
+    const box = ov.querySelector('.pp-pages');
+    box.innerHTML = pages.map(p => `<div class="pp-ph"><img src="${p.thumb}" alt=""><button data-id="${p.id}" aria-label="Удалить">×</button></div>`).join('');
+    box.querySelectorAll('button').forEach(b => b.onclick = async () => { await deletePage(b.dataset.id); drawPages(); });
+    if (!pmsg.textContent) pmsg.textContent = pages.length ? `Раскрасок: ${pages.length}` : '';
+  };
+  drawPages();
+  $('pp-pages').addEventListener('change', async e => {
+    const files = [...e.target.files];
+    let ok = 0, bad = 0;
+    for (const [i, f] of files.entries()) {
+      pmsg.textContent = `Загружаю ${i + 1} из ${files.length}…`;
+      try { await addPage(f); ok++; } catch (err) { bad++; }
+    }
+    e.target.value = '';
+    pmsg.textContent = `Добавлено: ${ok}` + (bad ? `, не получилось: ${bad}` : '');
+    drawPages();
   });
 
   let resetArmed = false;
